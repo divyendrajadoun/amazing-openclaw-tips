@@ -1,0 +1,703 @@
+# Amazing OpenClaw Tips
+
+**Curated by [@divyendrajadoun](https://github.com/divyendrajadoun)**
+
+---
+
+> The practical playbook for turning OpenClaw from a fun chatbot into a reliable operating system for recurring work.
+> These tips were gathered from hands-on use, docs, community setups, and repo deep-dives; see [Acknowledgements](#acknowledgements).
+
+---
+
+## Table of Contents
+
+- [💬 Messages](#-messages)
+  - [MES-01: Enable ack reactions by setting messages.ackReactionScope](#mes-01-enable-ack-reactions-by-setting-messagesackreactionscope)
+- [📨 Telegram](#-telegram)
+  - [TEL-01: Use Telegram inline buttons for recurring actions](#tel-01-use-telegram-inline-buttons-for-recurring-actions)
+- [🧠 Memory](#-memory)
+  - [MEM-01: Make your agent learn from its mistakes](#mem-01-make-your-agent-learn-from-its-mistakes)
+  - [MEM-02: Flush important state before compaction eats it](#mem-02-flush-important-state-before-compaction-eats-it)
+  - [MEM-03: Use SQLite memory search before you pay for embeddings](#mem-03-use-sqlite-memory-search-before-you-pay-for-embeddings)
+  - [MEM-04: Treat chat history as cache, not the source of truth](#mem-04-treat-chat-history-as-cache-not-the-source-of-truth)
+  - [MEM-05: Split conversations into threads so context stops bleeding across topics](#mem-05-split-conversations-into-threads-so-context-stops-bleeding-across-topics)
+  - [MEM-06: Make the workspace folder the source of truth and put it under git](#mem-06-make-the-workspace-folder-the-source-of-truth-and-put-it-under-git)
+  - [MEM-07: Back up your workspace continuously, not just once](#mem-07-back-up-your-workspace-continuously-not-just-once)
+  - [MEM-08: Periodically self-clean memory instead of letting it rot forever](#mem-08-periodically-self-clean-memory-instead-of-letting-it-rot-forever)
+- [🛡️ Reliability](#-reliability)
+  - [REL-01: Don't put all your fallbacks on the same provider](#rel-01-dont-put-all-your-fallbacks-on-the-same-provider)
+  - [REL-02: Your agent says "done" when it isn't](#rel-02-your-agent-says-done-when-it-isnt)
+  - [REL-03: Use heartbeat to rotate recurring checks](#rel-03-use-heartbeat-to-rotate-recurring-checks-not-just-repeat-one-generic-check)
+  - [REL-04: Turn on tool-loop detection before a bad run burns hours](#rel-04-turn-on-tool-loop-detection-before-a-bad-run-burns-hours)
+- [💸 Cost](#-cost)
+  - [COST-01: Your heartbeat model is costing you more than you think](#cost-01-your-heartbeat-model-is-costing-you-more-than-you-think)
+  - [COST-02: Use cache-ttl pruning or idle sessions will re-cache junk history](#cost-02-use-cache-ttl-pruning-or-idle-sessions-will-re-cache-junk-history)
+  - [COST-03: Local models are often a false economy](#cost-03-local-models-are-often-a-false-economy)
+  - [COST-04: Use local models only for repetitive mechanical work](#cost-04-use-local-models-only-for-repetitive-mechanical-work)
+- [⚙️ Operations](#-operations)
+  - [OPS-01: Set explicit concurrency limits for agents and subagents](#ops-01-set-explicit-concurrency-limits-for-agents-and-subagents)
+  - [OPS-02: Learn the slash commands that actually save bad sessions](#ops-02-learn-the-slash-commands-that-actually-save-bad-sessions)
+- [⏱️ Automation](#-automation)
+  - [AUTO-01: Standing orders define what, cron defines when](#auto-01-standing-orders-define-what-cron-defines-when)
+  - [AUTO-02: Use isolated cron jobs for noisy chores](#auto-02-use-isolated-cron-jobs-for-noisy-chores)
+- [🏗️ Architecture](#-architecture)
+  - [ARCH-01: Stop using one generic agent for everything](#arch-01-stop-using-one-generic-agent-for-everything)
+  - [ARCH-02: Keep your orchestrator as a manager, not the doer](#arch-02-keep-your-orchestrator-as-a-manager-not-the-doer)
+  - [ARCH-03: Give different models different prompt files](#arch-03-give-different-models-different-prompt-files)
+  - [ARCH-04: Predefine subagent workspaces or they lose shared context](#arch-04-predefine-subagent-workspaces-or-they-lose-shared-context)
+
+---
+
+## 💬 Messages
+
+### MES-01: Enable ack reactions by setting messages.ackReactionScope
+
+Ack reactions are controlled by `messages.ackReactionScope`. If you want acknowledgements to appear more broadly, set the scope explicitly instead of relying on the default.
+
+Use `all` when you want broad ack reactions across chats instead of narrower behavior like direct messages only or group mentions only.
+
+Set it like this:
+
+```json
+{
+  "messages": {
+    "ackReactionScope": "all"
+  }
+}
+```
+
+Valid values are `group-mentions`, `group-all`, `direct`, `all`, `off`, and `none`.
+
+---
+
+## 📨 Telegram
+
+### TEL-01: Use Telegram inline buttons for recurring actions
+
+If Telegram users have to keep typing the same replies, approvals, or short commands, the workflow gets slower than it needs to be. OpenClaw supports Telegram inline buttons, so recurring actions can be one tap instead of another typed message.
+
+The important distinction is that plain text option lists are **not** inline buttons. For real clickable Telegram buttons, the message must include a real inline-keyboard payload.
+
+This is a good fit for approvals and review flows. It also works well for quick replies and common follow-up actions. Use it anywhere repeated choices are clearer as taps than typed messages.
+
+Turn on inline buttons with Telegram capability scope:
+
+```json
+{
+  "channels": {
+    "telegram": {
+      "capabilities": {
+        "inlineButtons": "all"
+      }
+    }
+  }
+}
+```
+
+The supported scopes are `off`, `dm`, `group`, `all`, and `allowlist`.
+
+---
+
+## 🧠 Memory
+
+### MEM-01: Make your agent learn from its mistakes
+
+By default, every session starts clean. Your agent has no memory of the last time it tried something and failed, or the last time you corrected it. Two weeks later, it is still repeating day-three mistakes.
+
+The minimum fix is a `.learnings/` folder in your workspace with two files:
+
+- `.learnings/ERRORS.md` - command failures, breakages, exceptions
+- `.learnings/LEARNINGS.md` - corrections, knowledge gaps, workflow discoveries
+
+Add this to `SOUL.md`:
+
+```
+Before starting any task, check .learnings/ for relevant past errors.
+When you fail at something or I correct you, log it to .learnings/ immediately.
+```
+
+Over time, repeated lessons can be promoted into `SOUL.md` itself so they apply automatically in future sessions.
+
+For a fuller version with automatic hooks, structured entries, and a promotion workflow, install the **self-improving-agent** skill.
+
+---
+
+### MEM-02: Flush important state before compaction eats it
+
+Long OpenClaw sessions do not grow forever. Once context gets full, OpenClaw auto-compacts the session. That usually means a summary survives, plus recent turns. Anything important that only lives in chat is now at risk.
+
+Treat compaction as a deadline. Important state should already be on disk before it happens.
+
+Turn on the built-in pre-compaction memory flush:
+
+```json
+{
+  "agents": {
+    "defaults": {
+      "compaction": {
+        "memoryFlush": {
+          "enabled": true,
+          "softThresholdTokens": 4000
+        }
+      }
+    }
+  }
+}
+```
+
+This watches context usage, triggers a silent flush before hard compaction, and writes durable state to the workspace. It runs once per compaction cycle and uses `NO_REPLY`, so it does not spam the user.
+
+This pairs naturally with MEM-01. Chat is working memory. Files are memory.
+
+---
+
+### MEM-03: Use SQLite memory search before you pay for embeddings
+
+Most personal OpenClaw setups do not need a vector database just to find old notes. A local SQLite index with FTS5 is often enough.
+
+This tip ships with supporting files in `tips/mem-03/`.
+
+Build the database:
+
+```bash
+node tips/mem-03/rebuild-db.js
+```
+
+Search it:
+
+```bash
+node tips/mem-03/relevant-memory.js "query about previous work"
+```
+
+The scripts scan markdown files, build a SQLite database, and use full-text search to surface likely matches quickly. No API costs, no embedding pipeline, no external service.
+
+---
+
+### MEM-04: Treat chat history as cache, not the source of truth
+
+If you want OpenClaw to remember things reliably, write them to the files OpenClaw already knows how to use. Transcript memory is fragile. Compaction, resets, and long idle gaps all make chat a bad place to keep anything important.
+
+OpenClaw already has a real file pattern for this:
+
+- `MEMORY.md` - durable facts, preferences, decisions
+- `memory/YYYY-MM-DD.md` - daily notes and running context
+- `AGENTS.md` - standing rules for how the agent should use those files
+
+That is the practical version of "chat is cache". Important facts belong in `MEMORY.md`. Short-term working context belongs in daily memory files. `AGENTS.md` should tell the agent to read and update them instead of trusting the transcript to carry everything forward.
+
+If task state matters too, put that in an actual task system or another durable store you already use. The rule is the same: if losing the transcript would break the workflow, the state is in the wrong place.
+
+---
+
+### MEM-05: Split conversations into threads so context stops bleeding across topics
+
+One long OpenClaw conversation turns into a junk drawer. Coding, research, admin, and random questions all get mixed together, and every new turn drags that baggage forward.
+
+OpenClaw already has session boundaries you can use. Group chats isolate state by group. Telegram forum topics get their own `:topic:<threadId>` session keys. Slack and Discord threads are treated as thread sessions. Discord channels also get their own isolated sessions.
+
+That means the practical fix is simple: split work by topic or channel. Keep one thread for coding, another for research, another for admin, another for personal operations. Focused threads give the agent focused context instead of one huge mixed transcript.
+
+This is one of the easiest memory fixes because it does not require a new memory system. It just uses OpenClaw's existing session isolation properly.
+
+For Telegram specifically, BotFather has a setting for this now. Open BotFather, choose your bot from **My bots**, go to **Bot Settings**, and turn on **Threaded Mode**.
+
+Once it is enabled, Telegram gives the bot separate tabs/topics in the chat UI. That is exactly what this tip needs - coding in one topic, research in another, admin in another - instead of one mixed transcript where everything contaminates everything else.
+
+---
+
+### MEM-06: Make the workspace folder the source of truth and put it under git
+
+`AGENTS.md`, `SOUL.md`, `TOOLS.md`, `IDENTITY.md`, `USER.md`, `HEARTBEAT.md`, `MEMORY.md`, and `memory/` are not loose notes. They are operating state.
+
+OpenClaw's own docs recommend treating the workspace as private memory and putting it in a private git repo. That gives you backup, diff, and a clean way to see when a prompt, memory file, or operating rule changed.
+
+The practical setup is simple:
+
+```bash
+git init
+git add AGENTS.md SOUL.md TOOLS.md IDENTITY.md USER.md HEARTBEAT.md MEMORY.md memory/
+git commit -m "Add agent workspace"
+```
+
+If you use GitHub or GitLab, make the repo private and push it there. If git is installed, brand-new OpenClaw workspaces can even auto-initialize, which tells you this is not a weird custom pattern - it is a normal way to treat the workspace.
+
+This pairs naturally with MEM-04. If the workspace is the source of truth, git is how you keep that source of truth recoverable.
+
+---
+
+### MEM-07: Back up your workspace continuously, not just once
+
+`git init` is not the backup. The backup only becomes real once you keep pushing updates.
+
+OpenClaw's workspace docs already show the ongoing loop:
+
+```bash
+git status
+git add .
+git commit -m "Update memory"
+git push
+```
+
+That is the habit to build. Prompts change. `MEMORY.md` changes. `memory/` changes. If the private repo only got the first commit and never gets the later updates, it is not really your source of truth backup.
+
+The practical version is simple: put the backup policy in `AGENTS.md`, then run it from a dedicated cron. `AGENTS.md` should define what counts as a meaningful change. The cron should do the actual check and sync. This does not belong in `HEARTBEAT.md` - heartbeat is for health checks, not workspace maintenance.
+
+Commit and push on meaningful workspace changes, not every tiny edit. Good triggers are prompt updates, new durable memories, workflow changes, or anything in the workspace that you would hate to lose.
+
+For example:
+
+```bash
+openclaw cron create \
+  --name workspace-backup-check \
+  --cron "0 21 * * *" \
+  --message "Check the workspace git repo. If meaningful workspace files changed, commit and push them. Skip trivial noise. Never commit secrets or anything under ~/.openclaw/. Report what happened."
+```
+
+---
+
+### MEM-08: Periodically self-clean memory instead of letting it rot forever
+
+Memory quality depends on what gets removed as much as what gets added.
+
+Over time, `MEMORY.md` collects duplicates, stale facts, old preferences, and contradictions. OpenClaw's own template guidance already suggests a maintenance pass every few days: read recent `memory/YYYY-MM-DD.md` files, keep the significant lessons, update `MEMORY.md`, and remove outdated information that is no longer true.
+
+That is the right mental model. Daily memory files are raw notes. `MEMORY.md` is curated wisdom. If everything stays forever, retrieval gets noisier and the model starts pulling stale context back into live work.
+
+The fix is simple: review memory periodically, merge duplicates, resolve contradictions, remove outdated facts, and keep `MEMORY.md` focused on what is still worth knowing.
+
+For example, this is the maintenance loop the docs recommend:
+
+```
+1. Read through recent `memory/YYYY-MM-DD.md` files
+2. Identify significant events, lessons, or insights worth keeping long-term
+3. Update `MEMORY.md` with distilled learnings
+4. Remove outdated info from `MEMORY.md` that's no longer relevant
+```
+
+That can be as simple as adding a maintenance rule like this to `HEARTBEAT.md`:
+
+```
+Every few days:
+- Read recent `memory/YYYY-MM-DD.md` files
+- Promote durable lessons to `MEMORY.md`
+- Remove outdated entries from `MEMORY.md`
+- Reply `NO_REPLY` if nothing needs updating
+```
+
+If you want exact timing or a fully isolated cleanup run, a cron job is still fine. But heartbeat is the more natural default for this tip.
+
+Good memory is not just persistent. It is maintained.
+
+---
+
+## 🛡️ Reliability
+
+### REL-01: Don't put all your fallbacks on the same provider
+
+When one provider rate-limits or goes down, every model behind that provider can fail together. If your entire fallback chain lives inside one vendor, that is not redundancy.
+
+**Bad:**
+
+```json
+{
+  "primary": "openai/gpt-5",
+  "fallbacks": [
+    "openai/gpt-5-mini",
+    "openai/gpt-5-nano"
+  ]
+}
+```
+
+**Better:**
+
+```json
+{
+  "primary": "openai/gpt-5",
+  "fallbacks": [
+    "kimi-coding/k2p5",
+    "synthetic/hf:zai-org/GLM-4.7",
+    "openrouter/google/gemini-3-flash-preview"
+  ]
+}
+```
+
+The point is not those exact providers. The point is **failure independence**. A limit or outage in one stack should not take your whole agent down with it.
+
+The default shared path is `agents.defaults.model.fallbacks`. If one agent needs its own fallback chain, OpenClaw also supports a per-agent override in `agents.list[].model = { primary, fallbacks }`.
+
+---
+
+### REL-02: Your agent says "done" when it isn't
+
+One of the most common OpenClaw failures is fake completion. The agent acknowledges the task, says it is done, and never verifies whether anything actually happened.
+
+Add this to `AGENTS.md`:
+
+```
+Every task follows Execute-Verify-Report. No exceptions.
+
+- Execute: do the actual work, not just acknowledge the instruction
+- Verify: confirm the result happened (file exists, message delivered, data saved)
+- Report: say what was done and what was verified
+
+"I'll do that" is not execution.
+"Done" without verification is not acceptable.
+If execution fails, retry once with an adjusted approach.
+If it fails again, report the failure with a diagnosis. Never fail silently.
+3 attempts max, then escalate to the user.
+```
+
+This does not change what your agent can do. It changes what counts as finished.
+
+---
+
+### REL-03: Use heartbeat to rotate recurring checks, not just repeat one generic check
+
+A generic heartbeat check can keep returning `HEARTBEAT_OK` while email sync is broken, calendar access expired, git is dirty, or a task queue has been stalled for hours.
+
+OpenClaw already has a real `HEARTBEAT.md` pattern for periodic awareness. A practical way to get more value from it is to rotate through a few small recurring checks instead of repeating the same generic check every time.
+
+The pattern is simple:
+
+```
+Read `heartbeat-state.json`. Run whichever check is most overdue.
+
+- Email: every 30 min (9 AM - 9 PM)
+- Calendar: every 2 hours (8 AM - 10 PM)
+- Tasks: every 30 min
+- Git: every 24 hours
+- System: every 24 hours (3 AM)
+
+Process:
+1. Load timestamps from `heartbeat-state.json`
+2. Calculate which check is most overdue
+3. Run only that check
+4. Update timestamp
+5. Report only if something is actionable
+6. Otherwise return `HEARTBEAT_OK`
+```
+
+This works well when you want lightweight recurring coverage without creating a separate cron job for every single check.
+
+---
+
+### REL-04: Turn on tool-loop detection before a bad run burns hours
+
+Repeated tool-call loops are one of the fastest ways to waste time and tokens in OpenClaw. An agent can keep cycling through the same tool pattern, make no progress, and keep spending until you stop it.
+
+OpenClaw already has built-in loop detection for this, but the guard is disabled by default. It can detect repeated same-tool patterns, no-progress polling loops, and ping-pong behavior between repeated tool calls.
+
+Start with the default thresholds and turn it on like this:
+
+```json
+{
+  "tools": {
+    "loopDetection": {
+      "enabled": true,
+      "historySize": 30,
+      "warningThreshold": 10,
+      "criticalThreshold": 20,
+      "globalCircuitBreakerThreshold": 30,
+      "detectors": {
+        "genericRepeat": true,
+        "knownPollNoProgress": true,
+        "pingPong": true
+      }
+    }
+  }
+}
+```
+
+The docs recommend starting with `enabled: true` and leaving the defaults alone until you see a real reason to tune them. If you get false positives, raise thresholds or disable the specific detector causing trouble instead of turning the whole guard off.
+
+---
+
+## 💸 Cost
+
+### COST-01: Your heartbeat model is costing you more than you think
+
+Heartbeat runs are small, but they repeat all day. If they use the same expensive model as your main agent, that background traffic adds cost faster than most people expect.
+
+OpenClaw lets you set a separate heartbeat model at `agents.defaults.heartbeat.model`.
+
+Use a cheaper model for heartbeats:
+
+```json
+{
+  "agents": {
+    "defaults": {
+      "heartbeat": {
+        "model": "openai/gpt-5-nano"
+      }
+    }
+  }
+}
+```
+
+For most setups, heartbeat work is lightweight: check whether something needs attention, return `HEARTBEAT_OK`, or surface a short actionable update. That usually does not need your main high-cost model.
+
+---
+
+### COST-02: Use cache-ttl pruning or idle sessions will re-cache junk history
+
+After a session sits idle past the prompt-cache TTL, the next request can end up caching old tool-result history all over again. If those old tool results are large and no longer useful, that first post-idle request costs more than it needs to.
+
+OpenClaw has a built-in config for this at `agents.defaults.contextPruning`. In `cache-ttl` mode, OpenClaw prunes old tool results from the in-memory prompt after the cache TTL window passes. It does not rewrite the session transcript on disk.
+
+Turn it on like this:
+
+```json
+{
+  "agents": {
+    "defaults": {
+      "contextPruning": {
+        "mode": "cache-ttl",
+        "ttl": "1h"
+      }
+    }
+  }
+}
+```
+
+This is mainly useful for Anthropic prompt caching behavior, including OpenRouter Anthropic models. It reduces the cache write on the first post-idle request by trimming old tool-result context before that request is sent.
+
+If you use Anthropic `cacheRetention`, match the pruning TTL to that cache window when possible:
+
+- `ttl: "5m"` pairs with `cacheRetention: "short"`
+- `ttl: "1h"` pairs with `cacheRetention: "long"`
+
+---
+
+### COST-03: Local models are often a false economy
+
+Local models can look cheaper because the per-request API cost is zero. In practice, many OpenClaw setups pay for that elsewhere: expensive hardware, higher latency, weaker output, smaller context windows, or more operational work to keep the local stack reliable.
+
+OpenClaw's local-model docs are clear that strong local setups are possible, but they are not lightweight. OpenClaw expects large context and strong resistance to prompt injection. The docs recommend high-end hardware and the largest model variant you can run. Small or heavily quantized local models increase the tradeoff.
+
+That means local is usually not the default cost fix for OpenClaw. It makes more sense when you already have the hardware, have a strong privacy requirement, or are intentionally using a hybrid setup with hosted models still available as fallbacks.
+
+If you do run local, keep the setup realistic:
+
+- Use the largest model you can run well
+- Keep hosted models available as fallbacks with `models.mode: "merge"`
+- Treat local as an infrastructure decision, not just a pricing trick
+
+---
+
+### COST-04: Use local models only for repetitive mechanical work
+
+Local models make more economic sense when the work is repetitive, narrow, and tolerant of weaker output. That usually means chores like classification, tagging, sorting, extraction, and other mechanical steps that do not need your best reasoning model.
+
+This fits OpenClaw's local-model guidance better than using local as a blanket replacement for your main agent. The docs emphasize large context, strong prompt-injection resistance, and full-size models for serious general-purpose use. That makes local more compelling for bounded low-risk workloads than for your primary high-quality assistant path.
+
+In practice, the safe pattern is usually:
+
+- Keep your main agent on a stronger hosted model
+- Use local for repetitive background work or narrow helper tasks
+- Keep fallbacks available with `models.mode: "merge"` when local reliability matters
+
+That way local handles cheap mechanical work, while your main assistant keeps the quality level needed for planning, synthesis, and higher-trust decisions.
+
+---
+
+## ⚙️ Operations
+
+### OPS-01: Set explicit concurrency limits for agents and subagents
+
+If you run multi-agent workflows, concurrency is one of the easiest ways to lose control of cost and runtime behavior. A stuck retry loop or aggressive subagent fan-out can keep multiple runs active at once unless you set deliberate limits.
+
+OpenClaw gives you two separate caps:
+
+- `agents.defaults.maxConcurrent` - max parallel main agent runs across sessions
+- `agents.defaults.subagents.maxConcurrent` - max parallel subagent runs in the dedicated subagent lane
+
+Subagent concurrency is a global setting. Do not put `maxConcurrent` under `agents.list[].subagents`; that per-agent block only supports subagent allowlists such as `subagents.allowAgents`.
+
+Set them explicitly:
+
+```json
+{
+  "agents": {
+    "defaults": {
+      "maxConcurrent": 3,
+      "subagents": {
+        "maxConcurrent": 8
+      }
+    }
+  }
+}
+```
+
+The main agent limit defaults to 1. The subagent lane defaults to 8. Even if those defaults are acceptable, setting them explicitly makes the intended safety limits clear and keeps later config changes from drifting.
+
+---
+
+### OPS-02: Learn the slash commands that actually save bad sessions
+
+When a session gets slow, bloated, or confused, the fix is often not another long prompt. OpenClaw already has slash commands for resetting, inspecting, stopping, compacting, switching models, and managing subagents.
+
+The few that matter most in bad sessions are usually:
+
+- `/new` - start a fresh session without dragging the old context along
+- `/compact` - shrink the current session when you want to keep going
+- `/usage` - inspect token or cost burn instead of guessing
+- `/stop` - stop a bad run before it wastes more time or tokens
+- `/model` - switch models when the current path is a poor fit
+- `/subagents` - inspect or control subagent runs when delegation gets messy
+
+These are operational recovery tools, not trivia. If you use OpenClaw regularly, knowing this small set saves more time than trying to rescue every bad session with another prompt.
+
+---
+
+## ⏱️ Automation
+
+### AUTO-01: Standing orders define what, cron defines when
+
+Standing orders and cron jobs solve different problems. Standing orders define **what** the agent is authorized and expected to do. Cron defines **when** that work should run.
+
+OpenClaw's standing-orders docs recommend keeping the standing instructions in `AGENTS.md` so they are loaded every session. Cron jobs should then trigger that program on a schedule instead of repeating the whole workflow inside every scheduled prompt.
+
+Keep the cron prompt short and point it at the standing order:
+
+```bash
+openclaw cron add \
+  --name "Daily inbox triage" \
+  --cron "0 8 * * 1-5" \
+  --tz "America/New_York" \
+  --session isolated \
+  --message "Execute daily inbox triage per standing orders. Check mail for new alerts. Parse, categorize, and persist each item. Report summary to owner. Escalate unknowns." \
+  --announce
+```
+
+This gives you one place to update the logic later. Change the standing order once in `AGENTS.md`, and the scheduled job keeps using the new behavior without rewriting every cron prompt.
+
+---
+
+### AUTO-02: Use isolated cron jobs for noisy chores
+
+Some scheduled jobs do not belong in your main chat history. Frequent background chores like inbox cleanup, status polling, or routine maintenance can create noise if they keep waking the main session.
+
+OpenClaw supports isolated cron jobs for exactly this case. Isolated jobs run in a dedicated cron session instead of the main session, start with a fresh session id by default, and can announce a summary without dragging the full chore history into your main conversation.
+
+Use isolated jobs when the work is noisy, frequent, or mostly background:
+
+```bash
+openclaw cron add \
+  --name "Inbox cleanup" \
+  --cron "*/15 * * * *" \
+  --session isolated \
+  --message "Clean up routine inbox noise and report only anything actionable." \
+  --announce
+```
+
+This keeps the recurring job in its own `cron:<jobId>` session. It is a better fit than a main-session job when the task should stay in the background and only surface a useful summary.
+
+---
+
+## 🏗️ Architecture
+
+### ARCH-01: Stop using one generic agent for everything
+
+Once OpenClaw is doing more than one kind of work, one generic agent usually becomes a quality bottleneck. Monitoring, research, and communication do not need the same prompt, the same tools, or the same model behavior.
+
+OpenClaw already has a real multi-agent pattern through `agents.list`, separate workspaces, and isolated sessions. That makes it practical to split distinct jobs into distinct agents instead of forcing one agent to do everything.
+
+Start with a small split:
+
+```json
+{
+  "agents": {
+    "list": [
+      {
+        "id": "monitor",
+        "workspace": "~/.openclaw/workspace-monitor",
+        "model": { "primary": "openai/gpt-5-nano" }
+      },
+      {
+        "id": "researcher",
+        "workspace": "~/.openclaw/workspace-researcher",
+        "model": { "primary": "kimi-coding/k2p5" }
+      },
+      {
+        "id": "communicator",
+        "workspace": "~/.openclaw/workspace-communicator",
+        "model": { "primary": "anthropic/claude-opus-4-6" }
+      }
+    ]
+  }
+}
+```
+
+The point is not those exact models. The point is **role separation**. Keep the monitor cheap and narrow, the researcher good at reading and comparing, and the communicator optimized for human-facing output.
+
+Start with three roles, not twelve.
+
+---
+
+### ARCH-02: Keep your orchestrator as a manager, not the doer
+
+In a multi-agent setup, the main orchestrator works best as a manager. Its job is to plan, route work, keep context straight, and report back. Once it starts trying to do every research task, coding task, and background chore itself, the system gets slower and less reliable.
+
+This matches OpenClaw's multi-agent and delegate patterns. Separate agents can own different workspaces, sessions, and roles. That only helps if the top-level agent actually orchestrates instead of absorbing all the work itself.
+
+The practical split looks like this:
+
+- The orchestrator decides what needs to happen
+- Specialist agents do the bounded work
+- The orchestrator collects results and reports the outcome
+
+If the main agent is busy doing the work itself, it is not really orchestrating.
+
+---
+
+### ARCH-03: Give different models different prompt files
+
+Model switching is not just about cost or speed. Different models follow instructions differently, handle tone differently, and fail in different ways. If you rely on multiple important model paths, one shared prompt setup can leave quality on the table.
+
+OpenClaw already gives you the main pieces needed for this: per-agent workspaces, per-agent model configuration, and separate workspace files injected into each agent's context. That makes it practical to keep different prompt variants for different agent/model paths instead of forcing one prompt style across everything.
+
+The practical version is simple:
+
+- Keep one prompt/workspace setup for your main high-quality model path
+- Keep a separate prompt/workspace setup for cheaper, narrower, or more operational models
+- Tune each one for how that model actually behaves in practice
+
+This does not mean creating a huge prompt matrix. It means separating the prompt setups that clearly need different instructions.
+
+---
+
+### ARCH-04: Predefine subagent workspaces or they lose shared context
+
+Spawned agents do not automatically share your main workspace context. If you call `sessions_spawn` against an agent that is not predefined with an explicit workspace, OpenClaw can create a separate `workspace-<agentId>/` with its own empty `AGENTS.md`.
+
+That means the spawned agent may miss the standing orders, memory files, and shared project context you assumed it would inherit.
+
+The runbook recommendation is explicit: if you want shared context across spawned agents, predefine them in `agents.list` with explicit workspace paths.
+
+For example:
+
+```json
+{
+  "agents": {
+    "list": [
+      {
+        "id": "researcher",
+        "workspace": "~/.openclaw/workspace"
+      }
+    ]
+  }
+}
+```
+
+If you do not want a shared workspace, that is fine too. The important part is to choose deliberately. Accidental empty workspaces are what cause confusing subagent results.
+
+---
+
+## Acknowledgements
+
+- [digitalknk/openclaw-runbook](https://github.com/digitalknk/openclaw-runbook)
+- [ucsandman/OpenClaw-Setup](https://github.com/ucsandman/OpenClaw-Setup)
+
+---
+
+**Maintained by [@divyendrajadoun](https://github.com/divyendrajadoun)**
